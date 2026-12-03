@@ -1,0 +1,11 @@
+spring.datasource.url=jdbc:mysql://127.0.0.1:3306/rto?serverTimezone=Asia/Ho_Chi_Minh
+spring.datasource.username=nro_game
+spring.datasource.password=THAY_MAT_KHAU_DB_NRO
+server.port=707
+
+nro.hso.url=http://127.0.0.1/hso/api/game-auth.php
+nro.hso.game=nro
+nro.hso.key=THAY_KHOA_64_KY_TU_TU_ADMIN_HSO
+
+# Set to the NRO server's private network IP to connect from another device.
+nro.game.bind-address=127.0.0.1

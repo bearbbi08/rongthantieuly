@@ -1,0 +1,641 @@
+--- a/server/src/main/java/com/beemobi/rongthanonline/Main.java
++++ b/server/src/main/java/com/beemobi/rongthanonline/Main.java
+@@ -1,5 +1,6 @@
+ package com.beemobi.rongthanonline;
+ 
++import com.beemobi.rongthanonline.auth.HsoAccounts;
+ import com.beemobi.rongthanonline.repository.*;
+ import com.beemobi.rongthanonline.server.Server;
+ import com.beemobi.rongthanonline.service.MySQLConnect;
+@@ -9,23 +10,24 @@
+ import org.springframework.boot.autoconfigure.SpringBootApplication;
+ import org.springframework.core.env.Environment;
+ 
++import javax.sql.DataSource;
++
+ @SpringBootApplication
+ public class Main implements CommandLineRunner {
+     public static void main(String[] args) {
+-        System.setProperty("java.awt.headless", "false");
+-        SpringApplication.run(Main.class, args);
++        SpringApplication application = new SpringApplication(Main.class);
++        application.setHeadless(Boolean.parseBoolean(System.getProperty("java.awt.headless", "false")));
++        application.run(args);
+     }
+ 
+     @Override
+     public void run(String... args) throws Exception {
+-        try {
+-            javax.swing.SwingUtilities.invokeLater(() -> {
+-                new com.beemobi.rongthanonline.server.ServerGUI().setVisible(true);
+-            });
+-        } catch (Exception e) {
+-            e.printStackTrace();
++        HsoAccounts.initialize(environment, dataSource);
++        init();
++        if (!java.awt.GraphicsEnvironment.isHeadless()) {
++            javax.swing.SwingUtilities.invokeLater(() ->
++                    new com.beemobi.rongthanonline.server.ServerGUI().setVisible(true));
+         }
+-        init();
+         Server.getInstance().start(environment);
+     }
+ 
+@@ -87,6 +89,9 @@
+     Environment environment;
+ 
+     @Autowired
++    DataSource dataSource;
++
++    @Autowired
+     NpcTemplateDataRepository npcTemplateDataRepository;
+ 
+     @Autowired
+--- /dev/null
++++ b/server/src/main/java/com/beemobi/rongthanonline/auth/HsoAccounts.java
+@@ -0,0 +1,137 @@
++package com.beemobi.rongthanonline.auth;
++
++import com.beemobi.rongthanonline.server.Server;
++import org.springframework.core.env.Environment;
++
++import javax.sql.DataSource;
++import java.io.IOException;
++import java.net.URI;
++import java.sql.Connection;
++import java.sql.ResultSet;
++import java.sql.SQLException;
++import java.sql.SQLIntegrityConstraintViolationException;
++import java.sql.Statement;
++import java.sql.Timestamp;
++import java.util.Optional;
++import java.util.UUID;
++
++public final class HsoAccounts {
++    public record Account(int id, String username, int server, int role, boolean locked, Timestamp lockTime) { }
++
++    private static final String SELECT_ACCOUNT = """
++            SELECT u.id, u.server, u.role_id, u.is_lock, u.lock_time
++            FROM rto_hso_account h
++            JOIN rto_user u ON u.id = h.rto_user_id
++            """;
++    private static volatile HsoAccounts instance;
++
++    private final SharedAccountClient client;
++    private final DataSource dataSource;
++
++    private HsoAccounts(SharedAccountClient client, DataSource dataSource) {
++        this.client = client;
++        this.dataSource = dataSource;
++    }
++
++    public static void initialize(Environment environment, DataSource dataSource) throws SQLException {
++        SharedAccountClient client = new SharedAccountClient(
++                URI.create(environment.getRequiredProperty("nro.hso.url")),
++                environment.getRequiredProperty("nro.hso.game"),
++                environment.getRequiredProperty("nro.hso.key"));
++        try (Connection connection = dataSource.getConnection();
++             Statement statement = connection.createStatement();
++             ResultSet ignored = statement.executeQuery(SELECT_ACCOUNT + " WHERE 1 = 0")) {
++            instance = new HsoAccounts(client, dataSource);
++        } catch (SQLException exception) {
++            throw new SQLException("Check database rto and import 01-link-hso.sql before starting NRO.", exception);
++        }
++    }
++
++    public static HsoAccounts getInstance() {
++        return instance;
++    }
++
++    public Optional<Account> authenticate(String username, String password)
++            throws IOException, InterruptedException, SQLException {
++        Optional<SharedAccountClient.Identity> authenticated = client.authenticate(username, password);
++        if (authenticated.isEmpty()) {
++            return Optional.empty();
++        }
++        SharedAccountClient.Identity identity = authenticated.get();
++        long hsoId = Long.parseLong(identity.accountId());
++        return Optional.of(findOrCreate(hsoId, identity.username()));
++    }
++
++    private Account findOrCreate(long hsoId, String username) throws SQLException {
++        try (Connection connection = dataSource.getConnection()) {
++            Account existing = find(connection, hsoId, username);
++            if (existing != null) {
++                return existing;
++            }
++
++            connection.setAutoCommit(false);
++            try {
++                int userId = createLocalUser(connection, hsoId);
++                try (var statement = connection.prepareStatement(
++                        "INSERT INTO rto_hso_account (hso_account_id, rto_user_id) VALUES (?, ?)")) {
++                    statement.setLong(1, hsoId);
++                    statement.setLong(2, userId);
++                    statement.executeUpdate();
++                }
++                connection.commit();
++                return new Account(userId, username, Server.ID, 0, false, null);
++            } catch (SQLIntegrityConstraintViolationException conflict) {
++                connection.rollback();
++                Account createdByAnotherLogin = find(connection, hsoId, username);
++                if (createdByAnotherLogin != null) {
++                    return createdByAnotherLogin;
++                }
++                throw conflict;
++            } catch (SQLException exception) {
++                connection.rollback();
++                throw exception;
++            }
++        }
++    }
++
++    private static Account find(Connection connection, long hsoId, String username) throws SQLException {
++        try (var statement = connection.prepareStatement(SELECT_ACCOUNT + " WHERE h.hso_account_id = ?")) {
++            statement.setLong(1, hsoId);
++            try (ResultSet result = statement.executeQuery()) {
++                if (!result.next()) {
++                    return null;
++                }
++                int id = localId(result.getLong("id"));
++                int server = result.getInt("server");
++                return new Account(id, username, server, result.getInt("role_id"),
++                        result.getBoolean("is_lock"), result.getTimestamp("lock_time"));
++            }
++        }
++    }
++
++    private static int createLocalUser(Connection connection, long hsoId) throws SQLException {
++        String sql = """
++                INSERT INTO rto_user (username, password, email, server)
++                VALUES (?, ?, '', ?)
++                """;
++        try (var statement = connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
++            statement.setString(1, "hso:" + hsoId);
++            statement.setString(2, UUID.randomUUID().toString());
++            statement.setInt(3, Server.ID);
++            statement.executeUpdate();
++            try (ResultSet keys = statement.getGeneratedKeys()) {
++                if (!keys.next()) {
++                    throw new SQLException("Missing NRO account ID.");
++                }
++                return localId(keys.getLong(1));
++            }
++        }
++    }
++
++    private static int localId(long id) throws SQLException {
++        if (id < 1 || id > Integer.MAX_VALUE) {
++            throw new SQLException("NRO account ID is outside the supported range.");
++        }
++        return (int) id;
++    }
++}
+--- /dev/null
++++ b/server/src/main/java/com/beemobi/rongthanonline/auth/NroHsoLauncher.java
+@@ -0,0 +1,11 @@
++package com.beemobi.rongthanonline.auth;
++
++import com.beemobi.rongthanonline.Main;
++
++public final class NroHsoLauncher {
++    private NroHsoLauncher() { }
++
++    public static void main(String[] args) {
++        Main.main(args);
++    }
++}
+--- /dev/null
++++ b/server/src/main/java/com/beemobi/rongthanonline/auth/SharedAccountClient.java
+@@ -0,0 +1,74 @@
++package com.beemobi.rongthanonline.auth;
++
++import com.google.gson.JsonObject;
++import com.google.gson.JsonParser;
++import java.io.IOException;
++import java.net.URI;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse;
++import java.nio.charset.StandardCharsets;
++import java.time.Duration;
++import java.util.Optional;
++
++/** Server-side adapter. The receiving game owns its character and local account records. */
++public final class SharedAccountClient {
++    public record Identity(String accountId, String username) { }
++
++    private final URI endpoint;
++    private final String gameCode;
++    private final String apiKey;
++    private final HttpClient http = HttpClient.newBuilder()
++            .connectTimeout(Duration.ofSeconds(3))
++            .followRedirects(HttpClient.Redirect.NEVER)
++            .build();
++
++    public SharedAccountClient(URI endpoint, String gameCode, String apiKey) {
++        boolean local = "http".equalsIgnoreCase(endpoint.getScheme())
++                && ("127.0.0.1".equals(endpoint.getHost()) || "[::1]".equals(endpoint.getHost()));
++        if (endpoint.getHost() == null || endpoint.getUserInfo() != null || endpoint.getRawQuery() != null
++                || endpoint.getRawFragment() != null || !("https".equalsIgnoreCase(endpoint.getScheme()) || local)) {
++            throw new IllegalArgumentException("Use an HTTPS login endpoint, or HTTP on the local machine.");
++        }
++        if (!gameCode.matches("[a-z0-9][a-z0-9_-]{1,39}") || !apiKey.matches("[a-f0-9]{64}")) {
++            throw new IllegalArgumentException("Invalid game code or API key.");
++        }
++        this.endpoint = endpoint;
++        this.gameCode = gameCode;
++        this.apiKey = apiKey;
++    }
++
++    /** Empty for a wrong username/password. Other failures must block login and be retried. */
++    public Optional<Identity> authenticate(String username, String password) throws IOException, InterruptedException {
++        JsonObject body = new JsonObject();
++        body.addProperty("username", username);
++        body.addProperty("password", password);
++        HttpRequest request = HttpRequest.newBuilder(endpoint)
++                .timeout(Duration.ofSeconds(8))
++                .header("Content-Type", "application/json")
++                .header("X-HSONTC-Game", gameCode)
++                .header("X-HSONTC-Key", apiKey)
++                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
++                .build();
++        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
++        if (response.statusCode() != 200 && response.statusCode() != 401) {
++            throw new IOException("Shared login returned HTTP " + response.statusCode());
++        }
++        try {
++            JsonObject reply = JsonParser.parseString(response.body()).getAsJsonObject();
++            if (response.statusCode() == 401 && "invalid_credentials".equals(reply.get("error").getAsString())) {
++                return Optional.empty();
++            }
++            if (response.statusCode() == 200) {
++                String id = reply.get("account_id").getAsString();
++                String canonicalName = reply.get("username").getAsString();
++                if (id.matches("[1-9][0-9]{0,9}") && !canonicalName.isBlank()) {
++                    return Optional.of(new Identity(id, canonicalName));
++                }
++            }
++        } catch (RuntimeException error) {
++            throw new IOException("Invalid shared login response.");
++        }
++        throw new IOException("Shared login rejected the game connection.");
++    }
++}
+--- a/server/src/main/java/com/beemobi/rongthanonline/network/Session.java
++++ b/server/src/main/java/com/beemobi/rongthanonline/network/Session.java
+@@ -29,6 +29,7 @@
+ import java.io.File;
+ import java.io.IOException;
+ import java.net.Socket;
++import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
+ import java.sql.Timestamp;
+ import java.util.*;
+@@ -45,7 +46,6 @@
+     private static final Lock lock = new ReentrantLock();
+     private static int autoIncrease;
+     private final byte[] keys;
+-    public Lock lockRegister = new ReentrantLock();
+     public int id;
+     public MessageHandler messageHandler;
+     public boolean isConnected;
+@@ -185,50 +185,44 @@
+                 service.startDialogOk("Không thể thực hiện khi máy chủ sắp bảo trì");
+                 return;
+             }
++            this.user = null;
++            waitId = 0;
+             long now = System.currentTimeMillis();
+-            this.version = message.reader().readUTF().toLowerCase();
+-            String username = message.reader().readUTF().toLowerCase();
++            this.version = message.reader().readUTF().toLowerCase(Locale.ROOT);
++            String username = message.reader().readUTF().trim();
+             String password = message.reader().readUTF();
+-            /*if (!version.equals(Server.VERSION)) {
+-                return;
+-            }*/
+             if (message.reader().available() > 0) {
+                 if (Server.VERSION_LOGIN > message.reader().readByte()) {
+                     service.startDialogOk("Vui lòng cập nhật phiên bản mới tại diễn đàn, CHplay, Testflight");
+                     return;
+                 }
+             }
+-            if (!Pattern.compile("^[a-z0-9]+$").matcher(username).find()) {
+-                service.startDialogOk("Tài khoản chỉ bao gồm chữ và số");
+-                return;
+-            }
+-            if (!Pattern.compile("^[a-z0-9]+$").matcher(password).find()) {
+-                service.startDialogOk("Mật khẩu chỉ bao gồm chữ và số");
+-                return;
+-            }
+-            User user = new User(username, password, this);
+-            if (!user.isAdmin()) {
+-                long lastTimeLogin = SessionManager.getInstance().getTimeUserLogin(username);
+-                long delayLogin = 5000L;
+-                long time = lastTimeLogin + delayLogin - now;
+-                if (time > 0) {
+-                    service.startDialogOk(String.format("Vui lòng thử lại sau %s", Utils.formatTime(time)));
+-                    return;
+-                }
+-            }
+-            UserStatus status = user.login();
++            if (username.isEmpty() || username.length() > 50 || password.isEmpty()
++                    || password.indexOf(0) >= 0 || password.getBytes(StandardCharsets.UTF_8).length > 255) {
++                service.startDialogOk("Tài khoản hoặc mật khẩu không hợp lệ");
++                return;
++            }
++            String loginKey = username.toLowerCase(Locale.ROOT);
++            long lastTimeLogin = SessionManager.getInstance().getTimeUserLogin(loginKey);
++            long wait = lastTimeLogin + 5000L - now;
++            if (wait > 0) {
++                service.startDialogOk(String.format("Vui lòng thử lại sau %s", Utils.formatTime(wait)));
++                return;
++            }
++            User user = new User(username);
++            UserStatus status = user.login(password);
+             switch (status) {
+                 case PASSWORD_INVALID:
+                     service.startDialogOk("Tài khoản hoặc mật khẩu không chính xác");
+                     return;
+                 case USERNAME_AND_PASSWORD_INVALID:
+-                    service.startDialogOk("Tài khoản hoặc mật khẩu không được chứa ký tự đặc biệt");
++                    service.startDialogOk("Tài khoản hoặc mật khẩu không hợp lệ");
+                     return;
+                 case PERMANENT_LOCK:
+                     service.startDialogOk("Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Admin để biết thêm chi tiết");
+                     return;
+                 case SERVER_MAINTAIN:
+-                    service.startDialogOk(String.format("Không thể kết nối đến máy chủ đăng nhập (%d)", Utils.nextInt(1, 10)));
++                    service.startDialogOk("Máy chủ đăng nhập HSO đang bận hoặc mất kết nối. Vui lòng thử lại sau.");
+                     return;
+                 case TIME_LOCK:
+                     service.startDialogOk(String.format("Tài khoản của bạn bị khóa đến %s", Utils.formatTime(user.lockTime)));
+@@ -286,49 +280,8 @@
+     }
+ 
+     public void register(Message message) {
+-        lockRegister.lock();
+-        try {
+-            if (Server.getInstance().isInterServer()) {
+-                service.startDialogOk(Language.CANCEL_ACTION_WHEN_SERVER_IS_INTER_SERVER);
+-                return;
+-            }
+-            if (isLoginCompleted) {
+-                return;
+-            }
+-            if (ServerMaintenance.getInstance().isRunning) {
+-                service.startDialogOk("Không thể thực hiện khi máy chủ sắp bảo trì");
+-                return;
+-            }
+-            String email = message.reader().readUTF();
+-            String username = message.reader().readUTF();
+-            String password = message.reader().readUTF();
+-            if (email.isEmpty() || !Pattern.compile("^[a-z0-9@.]+$").matcher(email).find()) {
+-                service.startDialogOk("Email không hợp lệ");
+-                return;
+-            }
+-            if (username.length() < 5 || username.length() > 25 || !Pattern.compile("^[a-z0-9]+$").matcher(username).find()) {
+-                service.startDialogOk("Tài khoản chỉ từ 5 đến 25 kí tự bao gồm chữ và số");
+-                return;
+-            }
+-            if (password.length() < 5 || password.length() > 25 || !Pattern.compile("^[a-z0-9]+$").matcher(password).find()) {
+-                service.startDialogOk("Mật khẩu chỉ từ 5 đến 25 kí tự bao gồm chữ và số");
+-                return;
+-            }
+-            User user = new User(email, username, password, this);
+-            String response = user.register();
+-            if (response.startsWith("true")) {
+-                service.startDialogOk(String.format("Đăng ký thành công tài khoản %s\n(mật khẩu: %s, email: %s, máy chủ: %d sao)", username, password, email, user.server));
+-                return;
+-            }
+-            if (response.startsWith("false")) {
+-                service.startDialogOk(response.replace("false|", ""));
+-                return;
+-            }
+-            service.startDialogOk("Vui lòng thử lại sau hoặc đăng ký tại website https://rongthanonline.vn/");
+-        } catch (Exception ex) {
+-            logger.error("register", ex);
+-        } finally {
+-            lockRegister.unlock();
++        if (!isLoginCompleted) {
++            service.startDialogOk("Đăng ký tài khoản trên website HSO rồi dùng tài khoản đó đăng nhập NRO.");
+         }
+     }
+ 
+@@ -361,7 +314,7 @@
+                 service.startDialogOk(Language.CANCEL_ACTION_WHEN_SERVER_IS_INTER_SERVER);
+                 return;
+             }
+-            if (isLoginCompleted) {
++            if (isLoginCompleted || user == null) {
+                 return;
+             }
+             if (ServerMaintenance.getInstance().isRunning) {
+--- a/server/src/main/java/com/beemobi/rongthanonline/server/Server.java
++++ b/server/src/main/java/com/beemobi/rongthanonline/server/Server.java
+@@ -33,6 +33,7 @@
+ 
+ import java.io.File;
+ import java.io.IOException;
++import java.net.InetAddress;
+ import java.net.InetSocketAddress;
+ import java.net.ServerSocket;
+ import java.net.Socket;
+@@ -168,15 +169,16 @@
+             logger.debug("Start Server");
+             init(environment);
+             System.gc();
+-            run();
++            run(InetAddress.getByName(environment.getProperty("nro.game.bind-address", "127.0.0.1")));
+         } catch (Exception ex) {
+             logger.error("Start Server Error", ex);
+         }
+     }
+ 
+-    private void run() {
+-        try {
+-            socket = new ServerSocket(PORT + ID - 1);
++    private void run(InetAddress bindAddress) {
++        try {
++            socket = new ServerSocket(PORT + ID - 1, 50, bindAddress);
++            logger.info("NRO TCP " + socket.getLocalSocketAddress());
+             isRunning = true;
+             Thread save = new Thread(new AutoSaveData());
+             save.start();
+--- a/server/src/main/java/com/beemobi/rongthanonline/user/User.java
++++ b/server/src/main/java/com/beemobi/rongthanonline/user/User.java
+@@ -1,134 +1,63 @@
+ package com.beemobi.rongthanonline.user;
+ 
+-import com.beemobi.rongthanonline.entity.player.PlayerManager;
+-import com.beemobi.rongthanonline.network.Session;
++import com.beemobi.rongthanonline.auth.HsoAccounts;
+ import com.beemobi.rongthanonline.server.Server;
+ import org.apache.log4j.Logger;
+ 
+-import java.io.BufferedReader;
+-import java.io.InputStreamReader;
+-import java.net.HttpURLConnection;
+-import java.net.URL;
++import java.io.IOException;
++import java.sql.SQLException;
+ import java.sql.Timestamp;
++import java.util.Locale;
++import java.util.Optional;
+ 
+ public class User {
+     private static final Logger logger = Logger.getLogger(User.class);
+-    public static final String SERVER_URL = "http://rto.server.rongthanonline.com:5000";
++
+     public int id;
+     public int server;
+-    public String email;
+     public String username;
+-    public String password;
+     public Timestamp lockTime;
+-    public Session session;
++    private boolean admin;
+ 
+-    public User(String username, String password, Session session) {
+-        this.username = username.toLowerCase();
+-        this.password = password.toLowerCase();
+-        this.session = session;
+-        server = Server.ID;
++    public User(String username) {
++        this.username = username;
+     }
+ 
+-    public User(String email, String username, String password, Session session) {
+-        this.email = email.toLowerCase();
+-        this.username = username.toLowerCase();
+-        this.password = password.toLowerCase();
+-        this.session = session;
+-        server = Server.ID;
+-    }
+-
+-    public UserStatus login() {
+-        /*if () {
++    public UserStatus login(String password) {
++        try {
++            Optional<HsoAccounts.Account> authenticated = HsoAccounts.getInstance().authenticate(username, password);
++            if (authenticated.isEmpty()) {
++                return UserStatus.PASSWORD_INVALID;
++            }
++            HsoAccounts.Account account = authenticated.get();
++            server = account.server();
++            if (server != Server.ID) {
++                return UserStatus.SERVER_INVALID;
++            }
++            if (account.locked()) {
++                return UserStatus.PERMANENT_LOCK;
++            }
++            lockTime = account.lockTime();
++            if (lockTime != null && lockTime.getTime() > System.currentTimeMillis()) {
++                return UserStatus.TIME_LOCK;
++            }
++            id = account.id();
++            username = account.username().toLowerCase(Locale.ROOT);
++            admin = account.role() == 1;
++            return UserStatus.OK;
++        } catch (InterruptedException exception) {
++            Thread.currentThread().interrupt();
+             return UserStatus.SERVER_MAINTAIN;
+-        }*/
+-        /*String response = loginServer();
+-        if (response.equals("false")) {
+-            return UserStatus.PASSWORD_INVALID;
+-        }
+-        if (response.startsWith("lock")) {
+-            return UserStatus.PERMANENT_LOCK;
+-        }
+-        if (!response.startsWith("true")) {
++        } catch (IOException exception) {
++            logger.warn("HSO authentication unavailable: " + exception.getMessage());
++            return UserStatus.SERVER_MAINTAIN;
++        } catch (SQLException exception) {
++            logger.warn("Could not load NRO account, SQL state " + exception.getSQLState());
+             return UserStatus.SERVER_MAINTAIN;
+         }
+-        String[] array = response.split("\\|");
+-        int index = Integer.parseInt(array[2]);
+-        *//*if (index != -1 && index != server && !Server.getInstance().isInterServer()) {
+-            server = index;
+-            return UserStatus.SERVER_INVALID;
+-        }*//*
+-        server = index;
+-        id = Integer.parseInt(array[1]);*/
+-        server = -1;
+-        id = 1;
+-        return UserStatus.OK;
+-        /*if (!CharMatcher.javaLetterOrDigit().matchesAllOf(username) || !CharMatcher.javaLetterOrDigit().matchesAllOf(password)) {
+-            return UserStatus.USERNAME_AND_PASSWORD_INVALID;
+-        }
+-        List<UserData> userDataList = GameRepository.getInstance().userData.findByUsernameAndPassword(username, password);
+-        if (userDataList.size() == 0) {
+-            return UserStatus.PASSWORD_INVALID;
+-        }
+-        UserData userData = userDataList.get(0);
+-        server = userData.server;
+-        if (server != -1 && server != Server.SERVER_CLIENT) {
+-            return UserStatus.SERVER_INVALID;
+-        }
+-        if (userData.isLock) {
+-            return UserStatus.PERMANENT_LOCK;
+-        }
+-        if (userData.lockTime != null && userData.lockTime.getTime() > System.currentTimeMillis()) {
+-            lockTime = userData.lockTime;
+-            return UserStatus.TIME_LOCK;
+-        }
+-        id = userData.id;
+-        return UserStatus.OK;*/
+     }
+ 
+     public boolean isAdmin() {
+-        return username.equals("admin") || username.equals("kerhoangde") || username.equals("admindangha");
+-    }
+-
+-    public String loginServer() {
+-        try {
+-            String base_url = String.format("%s/api/clients/login?username=%s&password=%s&server=%d", SERVER_URL, username, password, server);
+-            URL url = new URL(base_url);
+-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+-            conn.setRequestMethod("GET");
+-            if (conn.getResponseCode() != 200) {
+-                return "error 200";
+-            }
+-            BufferedReader br = new BufferedReader(new InputStreamReader((conn.getInputStream())));
+-            String output;
+-            while ((output = br.readLine()) != null) {
+-                return output.replace("\"", "");
+-            }
+-            conn.disconnect();
+-        } catch (Exception ex) {
+-            logger.error("loginServer", ex);
+-        }
+-        return "error";
+-    }
+-
+-    public String register() {
+-        try {
+-            String base_url = String.format("%s/5000/api/register-from-client?email=%s&username=%s&password=%s&server=%d", SERVER_URL, email, username, password, server);
+-            URL url = new URL(base_url);
+-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+-            conn.setRequestMethod("GET");
+-            if (conn.getResponseCode() != 200) {
+-                return "error 200";
+-            }
+-            BufferedReader br = new BufferedReader(new InputStreamReader((conn.getInputStream())));
+-            String output;
+-            while ((output = br.readLine()) != null) {
+-                return output.replace("\"", "");
+-            }
+-            conn.disconnect();
+-        } catch (Exception ex) {
+-            logger.error("registerServer", ex);
+-        }
+-        return "error";
++        return admin;
+     }
+ }
+-

@@ -1,0 +1,71 @@
+--- a/src/com/beemobi/rongthanonline/Main.java
++++ b/src/com/beemobi/rongthanonline/Main.java
+@@ -1,6 +1,7 @@
+ package com.beemobi.rongthanonline;
+ 
+ import com.beemobi.rongthanonline.auth.HsoAccounts;
++import com.beemobi.rongthanonline.item.PendingItemGrants;
+ import com.beemobi.rongthanonline.repository.*;
+ import com.beemobi.rongthanonline.server.Server;
+ import com.beemobi.rongthanonline.service.MySQLConnect;
+@@ -23,6 +24,7 @@
+     @Override
+     public void run(String... args) throws Exception {
+         HsoAccounts.initialize(environment, dataSource);
++        PendingItemGrants.initialize(dataSource);
+         init();
+         if (!java.awt.GraphicsEnvironment.isHeadless()) {
+             javax.swing.SwingUtilities.invokeLater(() ->
+--- a/src/com/beemobi/rongthanonline/network/Session.java
++++ b/src/com/beemobi/rongthanonline/network/Session.java
+@@ -12,6 +12,7 @@
+ import com.beemobi.rongthanonline.item.Item;
+ import com.beemobi.rongthanonline.item.ItemManager;
+ import com.beemobi.rongthanonline.item.ItemType;
++import com.beemobi.rongthanonline.item.PendingItemGrants;
+ import com.beemobi.rongthanonline.model.Icon;
+ import com.beemobi.rongthanonline.server.ServerMaintenance;
+ import com.beemobi.rongthanonline.user.User;
+@@ -31,6 +32,7 @@
+ import java.net.Socket;
+ import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
++import java.sql.SQLException;
+ import java.sql.Timestamp;
+ import java.util.*;
+ import java.util.concurrent.BlockingQueue;
+@@ -233,6 +235,15 @@
+                 default:
+                     break;
+             }
++            loginCharacter(user, now);
++        } catch (Exception ex) {
++            logger.error("login", ex);
++        }
++    }
++
++    private void loginCharacter(User user, long now) {
++        lock.lock();
++        try {
+             List<Player> playerList = PlayerManager.getInstance().findPlayerByUserId(user.id);
+             if (!playerList.isEmpty()) {
+                 for (Player p : playerList) {
+@@ -270,12 +281,16 @@
+                     return;
+                 }
+             }
++            PendingItemGrants.deliver(data);
+             waitId = data.id;
+             Player me = new Player(data);
+             me.lockInfo = lockInfo;
+             enter(me, user);
+-        } catch (Exception ex) {
+-            logger.error("login", ex);
++        } catch (SQLException ex) {
++            logger.error("Failed to load pending item grants", ex);
++            service.startDialogOk("Chưa thể đồng bộ vật phẩm. Vui lòng đăng nhập lại sau.");
++        } finally {
++            lock.unlock();
+         }
+     }
+ 

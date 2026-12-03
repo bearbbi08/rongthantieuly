@@ -1,0 +1,5 @@
+Options -Indexes
+DirectoryIndex index.php
+<IfModule setenvif_module>
+    SetEnvIfExpr "%{CONN_REMOTE_ADDR} =~ /^([0-9A-Fa-f:.]+)$/" NRO_CONNECTION_IP=$1
+</IfModule>

@@ -1,0 +1,36 @@
+--- a/src/com/beemobi/rongthanonline/Main.java
++++ b/src/com/beemobi/rongthanonline/Main.java
+@@ -3,6 +3,7 @@
+ import com.beemobi.rongthanonline.auth.HsoAccounts;
+ import com.beemobi.rongthanonline.item.PendingItemGrants;
+ import com.beemobi.rongthanonline.item.PendingCoinExchanges;
++import com.beemobi.rongthanonline.item.PendingDiamondReclaims;
+ import com.beemobi.rongthanonline.repository.*;
+ import com.beemobi.rongthanonline.server.Server;
+ import com.beemobi.rongthanonline.service.MySQLConnect;
+@@ -27,6 +28,7 @@
+         HsoAccounts.initialize(environment, dataSource);
+         PendingItemGrants.initialize(dataSource);
+         PendingCoinExchanges.initialize(dataSource);
++        PendingDiamondReclaims.initialize(dataSource);
+         init();
+         if (!java.awt.GraphicsEnvironment.isHeadless()) {
+             javax.swing.SwingUtilities.invokeLater(() ->
+--- a/src/com/beemobi/rongthanonline/network/Session.java
++++ b/src/com/beemobi/rongthanonline/network/Session.java
+@@ -14,6 +14,7 @@
+ import com.beemobi.rongthanonline.item.ItemType;
+ import com.beemobi.rongthanonline.item.PendingItemGrants;
+ import com.beemobi.rongthanonline.item.PendingCoinExchanges;
++import com.beemobi.rongthanonline.item.PendingDiamondReclaims;
+ import com.beemobi.rongthanonline.model.Icon;
+ import com.beemobi.rongthanonline.server.ServerMaintenance;
+ import com.beemobi.rongthanonline.user.User;
+@@ -283,6 +284,7 @@
+                 }
+             }
+             PendingItemGrants.deliver(data);
++            PendingDiamondReclaims.apply(data);
+             PendingCoinExchanges.deliver(data);
+             waitId = data.id;
+             Player me = new Player(data);

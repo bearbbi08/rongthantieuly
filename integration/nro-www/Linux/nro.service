@@ -1,0 +1,19 @@
+[Unit]
+Description=Rong Than Online with HSO account login
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nro
+Group=nro
+WorkingDirectory=/opt/RONGTHANONLINE-FULL/server
+Environment=JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ExecStart=/bin/bash /opt/RONGTHANONLINE-FULL/server/run-nro-www.sh
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

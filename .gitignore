@@ -22,3 +22,32 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# Local NRO configuration and runtime output
+.env
+.env.*
+!.env.example
+/server/target/
+/server/log/
+/server/*.log
+/server/nro-hso/config.properties
+/server/nro-web-ops/web-ops.properties
+/server/NroPower/nro-power.properties
+/server/NroPower/controller.lock
+/server/NroPower/game-owner.txt
+nro-www-config.php
+nro-www-config.connections.php
+nro-www-config.power.php
+KET_QUA_NRO.txt
+nro-install-backups/
+*.dump.sql
+*.bak.sql
+
+# Launchers use these specific bridge dependencies.
+!/server/.mvn/wrapper/maven-wrapper.jar
+!/server/nro-hso/nro-hso.jar
+!/server/nro-web-ops/nro-web-ops.jar
+!/server/nro-live-shops.jar
+!/server/NroPower/nro-power.jar
+!/integration/nro-www/GameLogin/nro-hso/nro-hso.jar
+!/integration/nro-www/GameBridge/nro-web-ops/nro-web-ops.jar

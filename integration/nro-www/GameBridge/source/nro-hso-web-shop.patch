@@ -1,0 +1,29 @@
+--- a/src/com/beemobi/rongthanonline/Main.java
++++ b/src/com/beemobi/rongthanonline/Main.java
+@@ -4,6 +4,7 @@
+ import com.beemobi.rongthanonline.item.PendingItemGrants;
+ import com.beemobi.rongthanonline.item.PendingCoinExchanges;
+ import com.beemobi.rongthanonline.item.PendingDiamondReclaims;
++import com.beemobi.rongthanonline.shop.WebShopOffers;
+ import com.beemobi.rongthanonline.repository.*;
+ import com.beemobi.rongthanonline.server.Server;
+ import com.beemobi.rongthanonline.service.MySQLConnect;
+@@ -29,6 +30,7 @@
+         PendingItemGrants.initialize(dataSource);
+         PendingCoinExchanges.initialize(dataSource);
+         PendingDiamondReclaims.initialize(dataSource);
++        WebShopOffers.initialize(dataSource, Server.ID);
+         init();
+         if (!java.awt.GraphicsEnvironment.isHeadless()) {
+             javax.swing.SwingUtilities.invokeLater(() ->
+--- a/src/com/beemobi/rongthanonline/shop/Shop.java
++++ b/src/com/beemobi/rongthanonline/shop/Shop.java
+@@ -39,7 +39,7 @@
+ 
+     public void show(Player player) {
+         try {
+-            LinkedHashMap<String, List<ItemShop>> itemShops = createShop(player);
++            LinkedHashMap<String, List<ItemShop>> itemShops = WebShopOffers.apply(type, player, createShop(player));
+             player.itemsShop = itemShops;
+             if (player.itemsShop == null || player.itemsShop.isEmpty()) {
+                 player.addInfo(Player.INFO_RED, "Hiện tại cửa hàng trống");
