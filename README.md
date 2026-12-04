@@ -35,7 +35,7 @@ flowchart TD
 | Web và Admin NRO | [`integration/nro-www/WWW`](integration/nro-www/WWW), Apache 2.4, PHP 8.1+ với `pdo_mysql` và `curl` |
 | Migration và công cụ cài | [`integration/nro-www`](integration/nro-www), gồm `Database/`, `Config/`, PowerShell, công cụ chẩn đoán và mẫu systemd |
 | Tích hợp Java | Mã nguồn phần bổ sung trong [`GameBridge/source`](integration/nro-www/GameBridge/source), patch xác thực HSO trong [`integration/patches`](integration/patches) và các JAR cầu nối tương ứng |
-| HSO | Một bản Hiệp Sĩ Tiểu Ly đã hoạt động, có `api/game-auth.php`, `api/game-wallet.php` và tính năng **Tài khoản liên game**. Bản tích hợp tham chiếu dùng HSONTC WebAdmin v52 |
+| HSO | Một bản Hiệp Sĩ Tiểu Ly đã hoạt động, có `api/game-auth.php`, `api/game-wallet.php` và tính năng **Tài khoản liên game**. Bản tích hợp tham chiếu dùng HSO WebAdmin v52 |
 | Client | Project Unity tương thích do quản trị viên cung cấp. Kiểm tra phiên bản trong `ProjectSettings/ProjectVersion.txt` trước khi mở |
 
 SQL cài mới tạo các bảng tài khoản, nhân vật và giao dịch ở trạng thái trống. Chỉ nhập tệp này vào database mới. Khi nâng cấp máy đang chạy, sao lưu cả hai database, giữ dữ liệu hiện có và áp dụng các migration tương ứng sau khi thử phục hồi trên môi trường riêng.
